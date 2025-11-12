@@ -1,0 +1,196 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Reframed</title>
+    <style>
+        body { margin: 0; overflow: hidden; }
+        canvas { display: block; }
+    </style>
+</head>
+<body>
+    <script type="module">
+        import * as THREE from 'https://unpkg.com/three@0.150.1/build/three.module.js';
+
+        // --- 1. 기본 설정 ---
+        const scene = new THREE.Scene();
+        const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+        
+        const yawObject = new THREE.Object3D();
+        yawObject.position.set(0, 0, 0);
+        yawObject.add(camera); 
+        scene.add(yawObject);  
+        
+        camera.position.set(0, 0, 0); 
+
+        const renderer = new THREE.WebGLRenderer({ antialias: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.setClearColor(0xffffff); // 배경색 (흰색)
+        document.body.appendChild(renderer.domElement);
+
+        // 환경 맵 생성을 위한 큐브 카메라 설정
+        const cubeRenderTarget = new THREE.WebGLCubeRenderTarget(128, {
+            format: THREE.RGBAFormat,
+            generateMipmaps: true,
+            minFilter: THREE.LinearMipmapLinearFilter
+        });
+        const cubeCamera = new THREE.CubeCamera(0.1, 100, cubeRenderTarget);
+        scene.add(cubeCamera); 
+
+        // --- 2. 빛 ---
+        const ambientLight = new THREE.AmbientLight(0xffffff, 0.5); 
+        scene.add(ambientLight);
+        
+        const directionalLight = new THREE.DirectionalLight(0xffffff, 1.5); 
+        directionalLight.position.set(0, 1, 1);
+        scene.add(directionalLight);
+
+        // --- 3. 이미지 구(Sphere) 생성 ---
+        const imageUrls = [];
+        const totalImageCount = 30; 
+        for (let i = 1; i <= totalImageCount; i++) {
+            imageUrls.push(`web-source/${i}.jpg`); 
+        }
+
+        const loader = new THREE.TextureLoader();
+        const sphereRadius = 3; 
+
+        const goldenAngle = Math.PI * (3 - Math.sqrt(5));
+
+        const phiStart = Math.PI * 0.2; 
+        const phiEnd = Math.PI * 0.8;   
+        const availablePhiRange = phiEnd - phiStart; 
+
+        imageUrls.forEach((url, index) => {
+            loader.load(url, (texture) => {
+                
+                const aspectRatio = texture.image.width / texture.image.height;
+                const maxDimension = 1.2; 
+                let planeWidth, planeHeight;
+
+                if (aspectRatio >= 1) { 
+                    planeWidth = maxDimension;
+                    planeHeight = planeWidth / aspectRatio; 
+                } else { 
+                    planeHeight = maxDimension;
+                    planeWidth = planeHeight * aspectRatio; 
+                }
+
+                const geometry = new THREE.PlaneGeometry(planeWidth, planeHeight);
+                const material = new THREE.MeshBasicMaterial({ map: texture, side: THREE.DoubleSide });
+                const mesh = new THREE.Mesh(geometry, material);
+
+                const phi = phiStart + (index / totalImageCount) * availablePhiRange;
+                const theta = index * goldenAngle; 
+
+                mesh.position.setFromSphericalCoords(sphereRadius, phi, theta);
+                mesh.lookAt(scene.position); 
+
+                mesh.renderOrder = 0; 
+                scene.add(mesh);
+            });
+        });
+        
+        // --- 4. 중앙 컨트롤러 구(球) 생성 ---
+        const controllerGeometry = new THREE.SphereGeometry(1, 32, 16); 
+        
+        const controllerMaterial = new THREE.MeshStandardMaterial({ 
+            color: 0x888888,        
+            metalness: 0.9,         
+            roughness: 0.1,         
+            envMap: cubeRenderTarget.texture, // 큐브 카메라로 생성된 환경 맵 적용
+            depthTest: false,     
+            depthWrite: false     
+        }); 
+        const controller = new THREE.Mesh(controllerGeometry, controllerMaterial);
+
+        controller.position.set(0, 0, -5); 
+        controller.renderOrder = 1; 
+
+        camera.add(controller);
+        
+        // --- 5. Raycaster 및 마우스 상호작용 설정 ---
+        const raycaster = new THREE.Raycaster();
+        const mouse = new THREE.Vector2();
+        let isDragging = false;
+        let previousMousePosition = { x: 0, y: 0 };
+
+        function onMouseDown(event) {
+            mouse.x = (event.clientX / window.innerWidth) * 2 - 1;
+            mouse.y = -(event.clientY / window.innerHeight) * 2 + 1;
+            raycaster.setFromCamera(mouse, camera);
+            const intersects = raycaster.intersectObject(controller);
+
+            if (intersects.length > 0) {
+                isDragging = true;
+                previousMousePosition.x = event.clientX;
+                previousMousePosition.y = event.clientY;
+                controller.material.color.set(0x888888); 
+            }
+        }
+
+        function onMouseMove(event) {
+            if (!isDragging) return;
+
+            const deltaX = event.clientX - previousMousePosition.x;
+            const deltaY = event.clientY - previousMousePosition.y;
+
+            if (Math.abs(deltaX) > Math.abs(deltaY)) {
+                yawObject.rotation.y -= deltaX * 0.005; 
+            } else {
+                camera.rotation.x -= deltaY * 0.005;
+            }
+            
+            camera.rotation.x = Math.max(-Math.PI / 3, Math.min(Math.PI / 3, camera.rotation.x));
+
+            previousMousePosition.x = event.clientX;
+            previousMousePosition.y = event.clientY;
+        }
+
+        function onMouseUp() {
+            isDragging = false;
+            controller.material.color.set(0x888888); 
+        }
+
+        window.addEventListener('mousedown', onMouseDown);
+        window.addEventListener('mousemove', onMouseMove);
+        window.addEventListener('mouseup', onMouseUp);
+
+        // --- 6. 애니메이션 루프 ---
+        function animate() {
+            requestAnimationFrame(animate);
+
+            // **[변경]** 큐브 카메라의 위치와 방향을 조작합니다.
+            
+            // 1. 큐브 카메라의 위치를 메인 카메라(yawObject)와 동일하게 설정
+            cubeCamera.position.copy(yawObject.position);
+            
+            // 2. 큐브 카메라의 회전을 메인 카메라(yawObject)와 동일하게 설정
+            cubeCamera.rotation.copy(yawObject.rotation);
+            
+            // ★★★ 핵심 변경 지점 ★★★
+            // 3. Y축(yaw)을 기준으로 180도(Math.PI)를 추가로 회전시킵니다.
+            //    이렇게 하면 큐브 카메라는 현재 카메라가 보는 방향의 '뒤쪽'을 바라보게 됩니다.
+            cubeCamera.rotation.y += Math.PI; 
+            
+            // 큐브 카메라로 씬을 렌더링 (환경 맵 업데이트)
+            // 컨트롤러는 숨겨서 자기 자신이 반사되는 것을 방지합니다.
+            controller.visible = false; 
+            cubeCamera.update(renderer, scene); 
+            controller.visible = true;  
+
+            // 메인 카메라로 최종 씬을 렌더링
+            renderer.render(scene, camera);
+        }
+        animate();
+
+        // --- 7. 창 크기 변경 대응 ---
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+    </script>
+</body>
+</html>
